@@ -13,7 +13,7 @@ import shutil
 # --------------------------
 # Config
 # --------------------------
-sku_file = "addtional_doc_scrape\\Schneider_sku.xlsx"
+sku_file = "Schneider_sku.xlsx"
 json_file = "addtional_doc_scrape\\Schneider.json"
 json_file_2 = "addtional_doc_scrape\\Schneider_2.json"
 csv_file = "addtional_doc_scrape\\Schneider.csv"
@@ -30,42 +30,39 @@ skus = df_skus['Sku'].astype(str).tolist()
 # Load prior progress
 # --------------------------
 results = []
-completed_skus_1 = set()
+completed_skus = set()
 
-
+# Load first JSON
 if os.path.exists(json_file):
     try:
         with open(json_file, "r", encoding="utf-8") as f:
-            results = json.load(f)
-        completed_skus_1 = {r.get("sku") for r in results if "sku" in r}
-        print(f"Loaded {len(completed_skus_1)} completed SKUs from {json_file}.")
-    except json.JSONDecodeError:
-        print("⚠️ JSON corrupted. Backing up and starting fresh.")
-        shutil.copy(json_file, json_file + ".corrupt_backup")
-        results = []
-        completed_skus_1 = set()
+            old = json.load(f)
+        completed_skus.update(r.get("sku") for r in old if "sku" in r)
+        results.extend(old)
+        print(f"Loaded {len(old)} results from {json_file}.")
+    except:
+        print("❗ Could not load first JSON (may be corrupted).")
 
-completed_skus_2 = set()
+# Load second JSON
 if os.path.exists(json_file_2):
     try:
         with open(json_file_2, "r", encoding="utf-8") as f:
-            results = json.load(f)
-        completed_skus_2 = {r.get("sku") for r in results if "sku" in r}
-        print(f"Loaded {len(completed_skus_2)} completed SKUs from {json_file_2}.")
-    except json.JSONDecodeError:
-        print("⚠️ JSON corrupted. Backing up and starting fresh.")
-        shutil.copy(json_file, json_file + ".corrupt_backup")
-        results = []
-        completed_skus_2 = set()
+            old = json.load(f)
+        completed_skus.update(r.get("sku") for r in old if "sku" in r)
+        results.extend(old)
+        print(f"Loaded {len(old)} results from {json_file_2}.")
+    except:
+        print("❗ Could not load second JSON (may be corrupted).")
 
-completed_skus = completed_skus_1.union(completed_skus_2)
-
+# Remove duplicates if both JSON files had same SKUs
+results_dict = {r["sku"]: r for r in results if "sku" in r}
+results = list(results_dict.values())
 
 # --------------------------
 # Selenium setup
 # --------------------------
 options = webdriver.ChromeOptions()
-# options.add_argument("--headless")  # Uncomment for headless mode
+# options.add_argument("--headless")  # Uncomment to run headless
 options.add_argument("--disable-gpu")
 options.add_argument("--window-size=1920,1080")
 
@@ -110,63 +107,50 @@ def safe_get(url, retries=MAX_RETRIES):
     return False
 
 # --------------------------
-# JSON ATTRIBUTE SCRAPER
+# SCRAPE BULLET POINTS
 # --------------------------
 def get_documents_from_pes_asset_bar(driver):
-    """Extract all document links from <pes-asset-bar-and-related-products> JSON attribute."""
-    docs = []
+    """Extract bullet points from Schneider shadow DOM."""
+    data = {
+        "sku": "",
+        "url": driver.current_url,
+        "features": []
+    }
 
     try:
-        try:
-            outer_host = WebDriverWait(driver, 15).until(
-                EC.presence_of_element_located((By.TAG_NAME, "pes-asset-bar-and-related-products"))
-            )
-            data_json = driver.execute_script("return arguments[0].getAttribute('plain-asset-bar')", outer_host)
-        except:
-            outer_host = WebDriverWait(driver, 15).until(
-                EC.presence_of_element_located((By.TAG_NAME, "pes-app-spryker-pdp"))
-            )
-            data_json = driver.execute_script("return arguments[0].getAttribute('plain-all-data')", outer_host)
+        outer_host = WebDriverWait(driver, 15).until(
+            EC.presence_of_element_located((By.TAG_NAME, "pes-app-spryker-pdp"))
+        )
 
-        # Get the JSON attribute
-        # data_json = driver.execute_script("return arguments[0].getAttribute('plain-asset-bar')", outer_host)
-        if not data_json:
-            print("⚠ No plain-asset-bar attribute found.")
-            return docs
-# plain-all-data
-        data = json.loads(data_json)
-        documents = data.get("documents", [])
-        if documents == []:
-            documents = data.get("assetBarRelatedProducts", {}).get("assetBar", {}).get("documents", [])
+        # Level 1
+        shadow_root = driver.execute_script("return arguments[0].shadowRoot", outer_host)
 
-        for doc in documents:
-            doc_title = doc.get("title")
-            doc_type = doc.get("documentType")
-            doc_url = doc.get("url")
+        # Level 2
+        outer_host = driver.execute_script(
+            "return arguments[0].querySelector('pes-main-area')", shadow_root)
+        shadow_root = driver.execute_script("return arguments[0].shadowRoot", outer_host)
 
-            # Handle nested files (like CAD)
-            if doc.get("files"):
-                for file in doc["files"]:
-                    file_label = file.get("label")
-                    file_url = file.get("url")
-                    docs.append({
-                        "title": f"{doc_title} - {file_label}" if file_label else doc_title,
-                        "type": doc_type,
-                        "link": file_url
-                    })
-            else:
-                docs.append({
-                    "title": doc_title,
-                    "type": doc_type,
-                    "link": doc_url
-                })
+        # Level 3
+        outer_host = driver.execute_script(
+            "return arguments[0].querySelector('pes-bullet-points')", shadow_root)
+        shadow_root = driver.execute_script("return arguments[0].shadowRoot", outer_host)
+
+        # Correct bullet selector
+        bullets = shadow_root.find_elements(By.CLASS_NAME, "bullet-item__label")
+
+        for idx, bullet in enumerate(bullets, 1):
+            text = bullet.text.strip()
+            if text:
+                print(f"Found bullet point: {text}")
+                data[f"features_{idx}"] = text
 
     except TimeoutException:
-        print("❗ No <pes-asset-bar-and-related-products> found on page.")
-    except Exception as e:
-        print(f"❗ JSON extraction error: {e}")
+        print("❗ Bullet section not found on this page.")
 
-    return docs
+    except Exception as e:
+        print(f"❗ Bullet extraction error: {e}")
+
+    return data
 
 # --------------------------
 # MAIN SCRAPE LOOP
@@ -187,16 +171,11 @@ for index, sku in enumerate(skus, start=1):
         print(f"Skipping {sku_clean} — page cannot load.")
         continue
 
-    # Extract document list
-    documents = get_documents_from_pes_asset_bar(driver)
+    # Extract bullet points
+    data = get_documents_from_pes_asset_bar(driver)
+    data["sku"] = sku_clean
 
-    result = {
-        "sku": sku_clean,
-        "url": url,
-        "documents": documents
-    }
-
-    results.append(result)
+    results.append(data)
     completed_skus.add(sku_clean)
 
     # Save JSON after every SKU
@@ -207,19 +186,23 @@ for index, sku in enumerate(skus, start=1):
 save_progress()
 print("\n✅ DONE — All SKUs processed.")
 
-# Export CSV
+# --------------------------
+# BUILD CSV: Features as Columns
+# --------------------------
 rows = []
+
 for r in results:
     sku = r["sku"]
     url = r["url"]
-    for doc in r.get("documents", []):
-        rows.append({
-            "sku": sku,
-            "product_url": url,
-            "document_title": doc.get("title"),
-            "document_type": doc.get("type"),
-            "document_link": doc.get("link")
-        })
+    row = {
+        "sku": sku,
+        "product_url": url
+    }
+    for idx, feature in enumerate(r.get("features", []), start=1):
+        row[f"feature_{idx}"] = feature
+    rows.append(row)
 
-pd.DataFrame(rows).to_csv(csv_file, index=False, encoding="utf-8")
+# Ensure all rows have same columns
+df = pd.DataFrame(rows)
+df.to_csv(csv_file, index=False, encoding="utf-8")
 print(f"📄 CSV saved as {csv_file}")
