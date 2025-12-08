@@ -13,9 +13,10 @@ import shutil
 # --------------------------
 # Config
 # --------------------------
-sku_file = "Schneider_sku.xlsx"
-json_file = "Schneider.json"
-csv_file = "Schneider.csv"
+sku_file = "addtional_doc_scrape\\Schneider_sku.xlsx"
+json_file = "addtional_doc_scrape\\Schneider.json"
+json_file_2 = "addtional_doc_scrape\\Schneider_2.json"
+csv_file = "addtional_doc_scrape\\Schneider.csv"
 MAX_RETRIES = 3
 PAGE_LOAD_TIMEOUT = 30
 
@@ -29,19 +30,36 @@ skus = df_skus['Sku'].astype(str).tolist()
 # Load prior progress
 # --------------------------
 results = []
-completed_skus = set()
+completed_skus_1 = set()
+
 
 if os.path.exists(json_file):
     try:
         with open(json_file, "r", encoding="utf-8") as f:
             results = json.load(f)
-        completed_skus = {r.get("sku") for r in results if "sku" in r}
-        print(f"Loaded {len(completed_skus)} completed SKUs from {json_file}.")
+        completed_skus_1 = {r.get("sku") for r in results if "sku" in r}
+        print(f"Loaded {len(completed_skus_1)} completed SKUs from {json_file}.")
     except json.JSONDecodeError:
         print("⚠️ JSON corrupted. Backing up and starting fresh.")
         shutil.copy(json_file, json_file + ".corrupt_backup")
         results = []
-        completed_skus = set()
+        completed_skus_1 = set()
+
+completed_skus_2 = set()
+if os.path.exists(json_file_2):
+    try:
+        with open(json_file_2, "r", encoding="utf-8") as f:
+            results = json.load(f)
+        completed_skus_2 = {r.get("sku") for r in results if "sku" in r}
+        print(f"Loaded {len(completed_skus_2)} completed SKUs from {json_file_2}.")
+    except json.JSONDecodeError:
+        print("⚠️ JSON corrupted. Backing up and starting fresh.")
+        shutil.copy(json_file, json_file + ".corrupt_backup")
+        results = []
+        completed_skus_2 = set()
+
+completed_skus = completed_skus_1.union(completed_skus_2)
+
 
 # --------------------------
 # Selenium setup
@@ -61,10 +79,10 @@ def sanitize_filename(name):
 
 def save_progress():
     """Atomic save to prevent corruption."""
-    tmp_file = json_file + ".tmp"
+    tmp_file = json_file_2 + ".tmp"
     with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=4)
-    os.replace(tmp_file, json_file)
+    os.replace(tmp_file, json_file_2)
 
 def safe_get(url, retries=MAX_RETRIES):
     """Load with retries & webdriver recovery."""
@@ -99,18 +117,27 @@ def get_documents_from_pes_asset_bar(driver):
     docs = []
 
     try:
-        outer_host = WebDriverWait(driver, 15).until(
-            EC.presence_of_element_located((By.TAG_NAME, "pes-asset-bar-and-related-products"))
-        )
+        try:
+            outer_host = WebDriverWait(driver, 15).until(
+                EC.presence_of_element_located((By.TAG_NAME, "pes-asset-bar-and-related-products"))
+            )
+            data_json = driver.execute_script("return arguments[0].getAttribute('plain-asset-bar')", outer_host)
+        except:
+            outer_host = WebDriverWait(driver, 15).until(
+                EC.presence_of_element_located((By.TAG_NAME, "pes-app-spryker-pdp"))
+            )
+            data_json = driver.execute_script("return arguments[0].getAttribute('plain-all-data')", outer_host)
 
         # Get the JSON attribute
-        data_json = driver.execute_script("return arguments[0].getAttribute('plain-asset-bar')", outer_host)
+        # data_json = driver.execute_script("return arguments[0].getAttribute('plain-asset-bar')", outer_host)
         if not data_json:
             print("⚠ No plain-asset-bar attribute found.")
             return docs
-
+# plain-all-data
         data = json.loads(data_json)
         documents = data.get("documents", [])
+        if documents == []:
+            documents = data.get("assetBarRelatedProducts", {}).get("assetBar", {}).get("documents", [])
 
         for doc in documents:
             doc_title = doc.get("title")

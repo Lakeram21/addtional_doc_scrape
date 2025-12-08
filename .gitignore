@@ -1,3 +1,5 @@
 ./myenv
 
 myenv/
+*.json.corrupt_backup
+*.json
